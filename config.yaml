@@ -1,0 +1,15 @@
+wallet:
+    name: "strategy"
+    address: "WALLET_ADDRESS"
+    private_key: "PRIVATE_KEY"
+
+telegram:
+    name: "my_bot"
+    id: "TELEGRAM_CHANNEL_ID"
+    token: "TELEGRAM_TOKEN"
+    
+notion:
+    name: "trade_log"
+    # token: "NOTION_TOKEN"
+    db_id: "DB_ID"
+

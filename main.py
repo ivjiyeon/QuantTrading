@@ -3,63 +3,88 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from dotenv import load_dotenv
 
-load_dotenv()
-
-from bot import setup_bot, handle_webhook_update
-from trade import run_trading_cycle, check_fills
-from wallet import My_Wallet
-from utils import load_config
+load_dotenv("/secrets/.env", override=False)
 
 config = None
-my_wallet = None
-TOKEN = os.getenv("TELEGRAM_TOKEN")
+_wallet = None
+
+def get_wallet():
+    global _wallet, config
+    if _wallet is None:
+        from wallet import My_Wallet
+        from bot import set_wallet
+
+        wallet_cfg = config.get("wallet")
+        address = os.getenv(wallet_cfg["address"])
+        private_key = os.getenv(wallet_cfg["private_key"])
+        if not address or not private_key:
+            raise RuntimeError(
+                f"Wallet env vars missing: "
+                f"address={'OK' if address else 'MISSING'}, "
+                f"key={'OK' if private_key else 'MISSING'}"
+            )
+        _wallet = My_Wallet(address, private_key)
+        set_wallet(_wallet)
+    return _wallet
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """서버 시작 시 wallet/bot 초기화, 종료 시 cleanup"""
-    global config, my_wallet
-    config = load_config()
-    wallet_cfg = config.get("wallet")
-    my_wallet = My_Wallet(
-        os.getenv(wallet_cfg["address"]),
-        os.getenv(wallet_cfg["private_key"])
-    )
-    from bot import setup_bot
-    await setup_bot(my_wallet)
-    yield
-    from bot import application
-    if application:
-        await application.stop()
-        await application.shutdown()
+    global config
+    try:
+        from utils import load_config
+        from bot import setup_bot
+        config = load_config()
+        get_wallet()
+        await setup_bot()
+        print("✅ Server started.")
+    except Exception as e:
+        print(f"❌ Startup error: {e}")
+        import traceback
+        traceback.print_exc()
+        raise
+    yield  # ← yield는 딱 1개
+    try:
+        from bot import application
+        if application:
+            await application.stop()
+            await application.shutdown()
+    except Exception:
+        pass
 
 
 app = FastAPI(lifespan=lifespan)
 
 
-# ── Telegram Webhook 수신 ─────────────────────────────────────────────
-@app.post(f"/webhook/{TOKEN}")
+@app.post("/webhook")
 async def webhook(request: Request):
+    from bot import handle_webhook_update
     data = await request.json()
+    wallet = get_wallet()
     await handle_webhook_update(data)
     return {"ok": True}
 
 
-# ── 트레이딩 로직 (Cloud Scheduler: */15 * * * *) ─────────────────────
 @app.post("/trade")
 async def trade():
-    await run_trading_cycle(my_wallet, config)
+    from trade import run_trading_cycle
+    wallet = get_wallet()
+    await run_trading_cycle(wallet, config)
     return {"ok": True}
 
 
-# ── 체결 확인 & Notion 기록 (Cloud Scheduler: * * * * *) ─────────────
 @app.post("/check-fills")
 async def fills():
-    await check_fills(my_wallet, config)
+    from trade import check_fills
+    wallet = get_wallet()
+    await check_fills(wallet, config)
     return {"ok": True}
 
 
-# ── 헬스체크 ─────────────────────────────────────────────────────────
 @app.get("/health")
 async def health():
-    return {"status": "ok"}
+    return {
+        "status": "ok",
+        "TELEGRAM_TOKEN": "SET" if os.getenv("TELEGRAM_TOKEN") else "MISSING",
+        "TELEGRAM_CHANNEL_ID": "SET" if os.getenv("TELEGRAM_CHANNEL_ID") else "MISSING",
+    }

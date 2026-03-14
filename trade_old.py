@@ -143,8 +143,8 @@ class StrategyTrading():
 					prev_15m = df_15m.iloc[-2]
 					prev_prev_15m = df_15m.iloc[-3]
 					
-					prev_4h = df_4h.iloc[-2]
-					prev_prev_4h = df_4h.iloc[-3]
+					prev_4h = df_4h.iloc[-1]
+					prev_prev_4h = df_4h.iloc[-2]
 					
 					curr_price = curr_15m['close']
 					print(f"current price: {curr_price}")

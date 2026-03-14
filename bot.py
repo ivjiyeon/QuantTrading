@@ -1,18 +1,12 @@
 import os
-import asyncio
-from telegram import (
-    Update, InlineKeyboardButton, InlineKeyboardMarkup, BotCommand
-)
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, BotCommand
 from telegram.ext import (
     Application, CallbackContext, ContextTypes,
     CommandHandler, MessageHandler, CallbackQueryHandler, filters
 )
-from wallet import My_Wallet
 from dotenv import load_dotenv
 
-load_dotenv()
-TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
-TELEGRAM_CHANNEL_ID = os.getenv("TELEGRAM_CHANNEL_ID")
+load_dotenv("/secrets/.env", override=False)
 
 HELP_MESSAGE = """Commands:
 ⚪ /get_my_balance – Show my balance
@@ -23,16 +17,29 @@ HELP_MESSAGE = """Commands:
 ⚪ /help – Show help
 """
 
-wallet: My_Wallet = None
 application: Application = None
+channel_id: str = None
+
+# ── wallet은 main.py에서 주입 ─────────────────────────────────────────
+_wallet = None
+
+def set_wallet(wallet):
+    """main.py에서 wallet 초기화 후 주입 (circular import 방지)"""
+    global _wallet
+    _wallet = wallet
+
+def get_wallet():
+    if _wallet is None:
+        raise ValueError("Wallet is not initialized yet!")
+    return _wallet
 
 
-# ── 채널로 메시지 전송 (아웃바운드, 어디서든 호출 가능) ──────────────
+# ── 채널 메시지 전송 ──────────────────────────────────────────────────
 async def send_telegram_message(message: str):
-    await application.bot.send_message(chat_id=TELEGRAM_CHANNEL_ID, text=message)
+    await application.bot.send_message(chat_id=channel_id, text=message)
 
 
-# ── 핸들러들 (원본과 동일) ────────────────────────────────────────────
+# ── 핸들러 ───────────────────────────────────────────────────────────
 async def start_handle(update: Update, context: CallbackContext):
     reply_text = "Welcome to Strategy Trading\n\n"
     reply_text += HELP_MESSAGE
@@ -56,11 +63,13 @@ async def help_handle(update: Update, context: CallbackContext):
     await msg.reply_text(HELP_MESSAGE, reply_markup=reply_markup)
 
 async def get_my_balance_handle(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    wallet = get_wallet()   # ← main에서 import 없이 bot 내부 함수 사용
     wallet.update_user_state()
     msg = update.callback_query.message if update.callback_query else update.message
     await msg.reply_text(str(wallet.asset))
 
 async def get_my_positions_handle(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    wallet = get_wallet()
     wallet.update_user_state()
     msg = update.callback_query.message if update.callback_query else update.message
     await msg.reply_text(str(wallet.positions))
@@ -74,16 +83,16 @@ async def switch_off_handle(update: Update, context: ContextTypes.DEFAULT_TYPE, 
 async def set_trade_mode(update, value):
     mod = "ON" if value else "OFF"
     try:
+        wallet = get_wallet()   # ← 전역 wallet 변수 대신 함수로 가져옴
         wallet.set_mode(value)
-        # Firestore에도 저장하여 trade.py에서도 참조 가능하게 함
         from state import save_state
         await save_state({"trading_enabled": value})
         message = f"Wallet trade mode is {mod}"
         msg = update.callback_query.message if update.callback_query else update.message
         await msg.reply_text(message)
-    except ValueError:
+    except Exception as e:
         msg = update.callback_query.message if update.callback_query else update.message
-        await msg.reply_text(f"Failed to switch {mod} Wallet trade mode")
+        await msg.reply_text(f"Failed to switch {mod}: {e}")
 
 async def set_leverage_handle(update: Update, context: CallbackContext, value=None):
     if value is None:
@@ -92,13 +101,15 @@ async def set_leverage_handle(update: Update, context: CallbackContext, value=No
         context.user_data["awaiting"] = "set_leverage"
         return
     try:
+        wallet = get_wallet()
         wallet.update_leverage("BTC", int(value))
-        message = f"Wallet leverage set to {value}"
+        from state import save_state
+        await save_state({"leverage_value": value})
         msg = update.callback_query.message if update.callback_query else update.message
-        await msg.reply_text(message)
-    except ValueError:
+        await msg.reply_text(f"Wallet leverage set to {value}")
+    except (ValueError, Exception) as e:
         msg = update.callback_query.message if update.callback_query else update.message
-        await msg.reply_text("Invalid value. Usage: Reply with a number (e.g., 10)")
+        await msg.reply_text(f"Invalid value: {e}")
 
 async def callback_query_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
@@ -139,11 +150,20 @@ def add_all_handlers():
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
 
 
-# ── 초기화: main.py에서 lifespan 시 호출 ─────────────────────────────
-async def setup_bot(my_wallet: My_Wallet) -> Application:
-    global wallet, application
-    wallet = my_wallet
-    application = Application.builder().token(TELEGRAM_TOKEN).build()
+# ── 초기화 ───────────────────────────────────────────────────────────
+async def setup_bot() -> Application:
+    global application, channel_id
+    from utils import load_config
+    config = load_config()
+    telegram_info = config.get("telegram")
+
+    token = os.getenv(telegram_info["token"])
+    channel_id = os.getenv(telegram_info["id"])
+
+    if not token:
+        raise RuntimeError("❌ TELEGRAM_TOKEN is missing!")
+
+    application = Application.builder().token(token).build()
     add_all_handlers()
     await application.initialize()
     await application.start()
@@ -158,7 +178,6 @@ async def setup_bot(my_wallet: My_Wallet) -> Application:
     return application
 
 
-# ── Webhook 수신 처리: main.py에서 호출 ──────────────────────────────
 async def handle_webhook_update(data: dict):
     update = Update.de_json(data, application.bot)
     await application.process_update(update)

@@ -42,7 +42,8 @@ RUN --mount=type=cache,target=/root/.cache/pip \
     python -m pip install -r requirements.txt
 
 # Switch to the non-privileged user to run the application.
-USER appuser
+# USER appuser
+# RUN chown -R appuser:appuser /BTCsignal
 
 # Copy the source code into the container.
 COPY . .
@@ -51,7 +52,9 @@ COPY . .
 EXPOSE 8000
 
 # Run the application.
-CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8080"]
+# CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8080"]
+CMD ["sh", "-c", "uvicorn main:app --host 0.0.0.0 --port ${PORT:-8080}"]
+# CMD ["sh", "-c", "pwd && ls -la && python -c 'import main' || sleep 10"]
 
 # docker build -t btc-signal-app .
 # docker run btc-signal-app 

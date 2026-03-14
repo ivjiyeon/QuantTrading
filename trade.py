@@ -96,17 +96,77 @@ async def send_order_message(order_result, coin, direction, size, price, leverag
     print(message)
 
 
+# ── 1분마다 호출: /check-fills 엔드포인트 ────────────────────────────
+async def check_fills(my_wallet: My_Wallet, config: dict):
+    """
+    Cloud Scheduler가 1분마다 호출.
+    체결 내역 확인 후 Notion에 기록.
+    """
+    state = await load_state()
+    last_timestamp = state.get("last_timestamp", int(time.time() * 1000))
+    
+    if last_timestamp is None:
+        last_timestamp = int(time.time() * 1000)
+        
+    notion = config.get("notion")
+    db_id = os.getenv(notion["db_id"])
+
+    try:
+        new_fills: List[Dict] = my_wallet.get_filled_history(last_timestamp)
+        if not new_fills:
+            print("no new fills")
+            return
+
+        for fill in new_fills:
+            coin = fill["coin"]
+            direction = "Long" if fill["side"] == "B" else "Short"
+            price = float(fill["px"])
+            size = float(fill["sz"])
+            pnl = float(fill["closedPnl"])
+            percentage_pnl = (
+                pnl / (my_wallet.asset - pnl) * 100 * my_wallet.leverage.get(fill['coin'], 10)
+                if "Open" not in fill["dir"] else 0
+            )
+            fee = float(fill["fee"])
+            timestamp = int(fill["time"])
+            print(coin)
+            await log_to_database(db_id, coin, fill["dir"], direction, price, size, pnl, percentage_pnl, fee, timestamp)
+
+            # 포지션이 청산됐으면 상태 초기화
+            if "Close" in fill["dir"]:
+                await save_state({
+                    "in_position": False,
+                    "position_side": None,
+                    "position_size": 0.0,
+                    "entry_price": 0.0,
+                    "trail_stop": 0.0,
+                    "highest_high": 0.0,
+                    "lowest_low": 0.0,
+                })
+                # await send_telegram_message(
+                #     f"💥 포지션 청산\n{coin} {direction}\n체결가: {price}\nPnL: ${pnl:.2f}"
+                # )
+
+        last_timestamp = max(f["time"] for f in new_fills) + 1
+        await save_state({"last_timestamp": last_timestamp})
+
+    except Exception as e:
+        print(f"Error in check_fills: {e}")
+
+
 # ── 15분마다 호출: /trade 엔드포인트 ─────────────────────────────────
 async def run_trading_cycle(my_wallet: My_Wallet, config: dict):
     """
     Cloud Scheduler가 15분마다 호출.
     Firestore에서 상태 로드 → 트레이딩 로직 실행 → 상태 저장.
     """
+    await check_fills(my_wallet, config)
+
     state = await load_state()
 
-    if not state.get("trading_enabled", True):
-        print("Trading disabled, skipping cycle")
-        return
+    # if not state.get("trading_enabled", True):
+    #     print("Trading disabled, skipping cycle")
+    #     return
 
     coin = "BTC"
     sz_decimals_coin = 1  # BTC default, ideally fetch dynamically
@@ -138,7 +198,7 @@ async def run_trading_cycle(my_wallet: My_Wallet, config: dict):
         prev_prev_4h = df_4h.iloc[-3]
         curr_price = curr_15m["close"]
 
-        print(f"[RUN] curr_price={curr_price}, in_position={in_position}")
+        print(f"[STATUS]\n curr_price={curr_price}\n adx_4h: {prev_4h['adx_14']}\n close_4h: {prev_4h['close']}\n ema_4h: {prev_4h['ema_200']}\n rsi_15m: {prev_15m['rsi_14']}\n macd_signal_15m: {prev_15m['macd_signal']}\n macd_15m: {prev_15m['macd']}")
 
         if not in_position:
             my_wallet.update_user_state()
@@ -209,8 +269,8 @@ async def run_trading_cycle(my_wallet: My_Wallet, config: dict):
                 order_result = my_wallet.send_stop_loss_order(coin, True, position_size, trail_stop)
                 await send_order_message(order_result, coin, "SHORT", position_size, entry_price, leverage_value, trail_stop)
 
-            else:
-                print("Condition not matched, waiting for next 15m..")
+            # else:
+            #     print("Condition not matched, waiting for next 15m..")
 
         else:
             # 💥 포지션 중: 트레일링 스탑 업데이트
@@ -248,56 +308,3 @@ async def run_trading_cycle(my_wallet: My_Wallet, config: dict):
             "lowest_low": lowest_low,
         })
 
-
-# ── 1분마다 호출: /check-fills 엔드포인트 ────────────────────────────
-async def check_fills(my_wallet: My_Wallet, config: dict):
-    """
-    Cloud Scheduler가 1분마다 호출.
-    체결 내역 확인 후 Notion에 기록.
-    """
-    state = await load_state()
-    last_timestamp = state.get("last_timestamp", int(time.time() * 1000))
-
-    notion = config.get("notion")
-    db_id = os.getenv(notion["db_id"])
-
-    try:
-        new_fills: List[Dict] = my_wallet.get_filled_history(last_timestamp)
-        if not new_fills:
-            return
-
-        for fill in new_fills:
-            coin = fill["coin"]
-            direction = "Long" if fill["side"] == "B" else "Short"
-            price = float(fill["px"])
-            size = float(fill["sz"])
-            pnl = float(fill["closedPnl"])
-            percentage_pnl = (
-                pnl / (my_wallet.asset - pnl) * 100 * my_wallet.leverage[fill["coin"]]
-                if "Open" not in fill["dir"] else 0
-            )
-            fee = float(fill["fee"])
-            timestamp = int(fill["time"])
-
-            await log_to_database(db_id, coin, fill["dir"], direction, price, size, pnl, percentage_pnl, fee, timestamp)
-
-            # 포지션이 청산됐으면 상태 초기화
-            if "Close" in fill["dir"]:
-                await save_state({
-                    "in_position": False,
-                    "position_side": None,
-                    "position_size": 0.0,
-                    "entry_price": 0.0,
-                    "trail_stop": 0.0,
-                    "highest_high": 0.0,
-                    "lowest_low": 0.0,
-                })
-                await send_telegram_message(
-                    f"💥 포지션 청산\n{coin} {direction}\n체결가: {price}\nPnL: ${pnl:.2f}"
-                )
-
-        last_timestamp = max(f["time"] for f in new_fills) + 1
-        await save_state({"last_timestamp": last_timestamp})
-
-    except Exception as e:
-        print(f"Error in check_fills: {e}")

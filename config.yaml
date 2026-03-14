@@ -10,6 +10,6 @@ telegram:
     
 notion:
     name: "trade_log"
-    # token: "NOTION_TOKEN"
+    token: "NOTION_TOKEN"
     db_id: "DB_ID"
 

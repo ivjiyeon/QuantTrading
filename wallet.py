@@ -58,7 +58,7 @@ class My_Wallet(Wallet):
 		super().__init__(address)
 		account: LocalAccount = Account.from_key(private_key)
 		self.exchange = Exchange(account, constants.MAINNET_API_URL)
-		self.mode = False
+		self.mode = True
 		self.current_sl_oid = None
 	
 	def update_leverage(self, coin, leverage_value):

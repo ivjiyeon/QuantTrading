@@ -14,7 +14,7 @@ from wallet import My_Wallet
 from notion import log_to_database
 from hyperliquid.info import Info
 from hyperliquid.utils import constants
-from state import load_state, save_state
+from state import load_state, save_state, DEFAULT_STATE
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -62,7 +62,7 @@ def fetch_indicators(client: BinanceClient, coin="BTCUSDT", interval="15m", limi
         df["macd_signal"] = macd_df.iloc[:, 2]
         df["vol_sma"] = df["volume"].rolling(window=PARAMS.vol_period).mean()
         df["bb_mid"] = df["close"].rolling(window=PARAMS.bb_period).mean()
-        df["bb_std"] = df["close"].rolling(window=PARAMS.bb_period).std()
+        df["bb_std"] = df["close"].rolling(window=PARAMS.bb_period).std(ddof=0)
         df["bb_top"] = df["bb_mid"] + PARAMS.bb_dev * df["bb_std"]
         df["bb_bot"] = df["bb_mid"] - PARAMS.bb_dev * df["bb_std"]
         df["kc_mid"] = df["close"].ewm(span=PARAMS.kc_period, adjust=False).mean()
@@ -169,7 +169,6 @@ async def run_trading_cycle(my_wallet: My_Wallet, config: dict):
     #     return
 
     coin = "BTC"
-    sz_decimals_coin = 1  # BTC default, ideally fetch dynamically
     asset_percentage = 0.95
     leverage = 10
 
@@ -180,6 +179,7 @@ async def run_trading_cycle(my_wallet: My_Wallet, config: dict):
     entry_price = state["entry_price"]
     trail_stop = state["trail_stop"]
     highest_high = state["highest_high"]
+    leverage_value = state["leverage_value"]
     lowest_low = state["lowest_low"]
 
     try:
@@ -187,9 +187,15 @@ async def run_trading_cycle(my_wallet: My_Wallet, config: dict):
         meta = info.meta()
         sz_decimals = {a["name"]: a["szDecimals"] for a in meta["universe"]}
 
+        time.sleep(15)
+
         client = BinanceClient(futures=True)
-        df_15m = fetch_indicators(client, coin + "USDT", "15m", 200)
-        df_4h = fetch_indicators(client, coin + "USDT", "4h", 1000)
+        df_15m = None
+        while df_15m is None or df_15m.iloc[-1].name + timedelta(minutes=15) < datetime.now():
+            df_15m = fetch_indicators(client, coin + "USDT", "15m", 200)
+        df_4h = None
+        while df_4h is None or df_4h.iloc[-1].name + timedelta(hours=4) < datetime.now():
+            df_4h = fetch_indicators(client, coin + "USDT", "4h", 1000)
 
         curr_15m = df_15m.iloc[-1]
         prev_15m = df_15m.iloc[-2]
@@ -208,10 +214,18 @@ async def run_trading_cycle(my_wallet: My_Wallet, config: dict):
                 and (prev_4h["adx_14"] > prev_prev_4h["adx_14"])
                 and (prev_4h["ema_20"] > prev_4h["ema_200"])
             )
+            if macro_uptrend:
+                print("---macro_uptrend---")
+                print(f"adx_14: {prev_4h["adx_14"]} > prev adx_14: {prev_prev_4h["adx_14"]}")
+                print(f"uptrend ema20: {prev_4h["ema_20"]} > {prev_4h["ema_200"]}")
+            
             vol_climax = (
                 (prev_15m["volume"] > prev_prev_15m["vol_sma"] * PARAMS.vol_mult)
                 or (prev_prev_15m["volume"] > df_15m["vol_sma"].iloc[-4] * PARAMS.vol_mult)
             )
+            if vol_climax:
+                print("---vol_climax---")
+                print(f"vol: {prev_15m["volume"]} > prev vol: {prev_prev_15m["vol_sma"] * PARAMS.vol_mult}")
 
             # A엔진: 딥 디핑
             trigger_A_dip = (
@@ -219,6 +233,11 @@ async def run_trading_cycle(my_wallet: My_Wallet, config: dict):
                 and (prev_15m["rsi_14"] < PARAMS.rsi_long_entry)
                 and (prev_4h["macd"] > 0)
             )
+            if trigger_A_dip:
+                print("---trigger_A_dip---")
+                print(f"close price: {prev_15m["close"]} < bb_bot: {prev_15m["bb_bot"]}")
+                print(f"rsi_15m: {prev_15m["rsi_14"]} < {PARAMS.rsi_long_entry}")
+                print(f"4h macd: {prev_4h["macd"]} > 0")
 
             # B엔진: 스퀴즈 폭발
             sqz_count = sum(
@@ -226,9 +245,14 @@ async def run_trading_cycle(my_wallet: My_Wallet, config: dict):
                 if df_15m["bb_top"].iloc[i] < df_15m["kc_top"].iloc[i]
                 and df_15m["bb_bot"].iloc[i] > df_15m["kc_bot"].iloc[i]
             )
-            was_squeezing = sqz_count >= PARAMS.sqz_duration
-            is_breakout = prev_15m["close"] > prev_15m["bb_top"]
-            trigger_B_sqz = was_squeezing and is_breakout
+            trigger_B_sqz = (
+                (sqz_count >= PARAMS.sqz_duration)
+                and (prev_15m["close"] > prev_15m["bb_top"])
+            )
+            if trigger_B_sqz:
+                print("---trigger_B_sqz---")
+                print(f"sqz_count: {sqz_count}")
+                print(f"close price: {prev_15m["close"]} > {prev_15m["bb_top"]}")
 
             # 🟢 롱 진입
             if macro_uptrend and vol_climax and (trigger_A_dip or trigger_B_sqz):
@@ -236,11 +260,10 @@ async def run_trading_cycle(my_wallet: My_Wallet, config: dict):
                 position_side = "LONG"
                 entry_price = curr_price
                 highest_high = entry_price
-                trail_stop = entry_price - (curr_15m["atr_14"] * PARAMS.atr_sl_long)
+                trail_stop = round(entry_price - (curr_15m["atr_14"] * PARAMS.atr_sl_long), sz_decimals[coin])
                 position_size = round(
-                    asset_percentage * float(my_wallet.asset), sz_decimals[coin]
+                    leverage_value * asset_percentage * float(my_wallet.asset) / curr_price, sz_decimals[coin]
                 )
-                leverage_value = my_wallet.leverage
 
                 order_result = my_wallet.send_market_order(coin, True, position_size)
                 await send_order_message(order_result, coin, "LONG", position_size, entry_price, leverage_value, trail_stop)
@@ -252,17 +275,17 @@ async def run_trading_cycle(my_wallet: My_Wallet, config: dict):
                 prev_4h["adx_14"] > PARAMS.adx_threshold_short
                 and prev_4h["close"] < prev_4h["ema_200"]
                 and prev_15m["rsi_14"] > PARAMS.rsi_short_entry
+                and prev_prev_15m["macd"] > prev_prev_15m["macd_signal"]
                 and prev_15m["macd"] < prev_15m["macd_signal"]
             ):
                 in_position = True
                 position_side = "SHORT"
                 entry_price = curr_price
                 lowest_low = entry_price
-                trail_stop = entry_price + (curr_15m["atr_14"] * PARAMS.atr_sl_short)
+                trail_stop = round(entry_price + (curr_15m["atr_14"] * PARAMS.atr_sl_short), sz_decimals[coin])
                 position_size = round(
-                    asset_percentage * float(my_wallet.asset), sz_decimals[coin]
+                    leverage_value * asset_percentage * float(my_wallet.asset) / curr_price, sz_decimals[coin]
                 )
-                leverage_value = my_wallet.leverage
 
                 order_result = my_wallet.send_market_order(coin, False, position_size)
                 await send_order_message(order_result, coin, "SHORT", position_size, entry_price, leverage_value, trail_stop)
@@ -277,26 +300,36 @@ async def run_trading_cycle(my_wallet: My_Wallet, config: dict):
             if position_side == "LONG":
                 if curr_price > highest_high:
                     highest_high = curr_price
-                new_trail = highest_high - (curr_15m["atr_14"] * PARAMS.atr_trail_long)
-                if new_trail > trail_stop:
-                    trail_stop = new_trail
-                    order_result = my_wallet.modify_stop_loss_order(coin, False, position_size, trail_stop)
-                    await send_order_message(order_result, coin, position_side, position_size, entry_price, leverage, trail_stop)
+                    new_trail = highest_high - (curr_15m["atr_14"] * PARAMS.atr_trail_long)
+                    if new_trail > trail_stop:
+                        trail_stop = new_trail
+                        order_result = my_wallet.modify_stop_loss_order(coin, False, position_size, trail_stop)
+                        await send_order_message(order_result, coin, position_side, position_size, entry_price, leverage, trail_stop)
 
             elif position_side == "SHORT":
                 if curr_price < lowest_low:
                     lowest_low = curr_price
-                new_trail = lowest_low + (curr_15m["atr_14"] * PARAMS.atr_trail_short)
-                if new_trail < trail_stop:
-                    trail_stop = new_trail
-                    order_result = my_wallet.modify_stop_loss_order(coin, True, position_size, trail_stop)
-                    await send_order_message(order_result, coin, position_side, position_size, entry_price, leverage, trail_stop)
+                    new_trail = lowest_low + (curr_15m["atr_14"] * PARAMS.atr_trail_short)
+                    if new_trail < trail_stop:
+                        trail_stop = new_trail
+                        order_result = my_wallet.modify_stop_loss_order(coin, True, position_size, trail_stop)
+                        await send_order_message(order_result, coin, position_side, position_size, entry_price, leverage, trail_stop)
 
     except Exception as e:
         print(f"Error in run_trading_cycle: {e}")
         await send_telegram_message(f"⚠️ Trading error: {e}")
 
     finally:
+        my_wallet.update_user_state()
+        if not my_wallet.asset_positions:
+            in_position = False
+            position_side = None
+            position_size = 0.0
+            entry_price = 0.0
+            trail_stop = 0.0
+            highest_high = 0.0
+            lowest_low = 0.0
+
         # 항상 최신 상태를 Firestore에 저장
         await save_state({
             "in_position": in_position,

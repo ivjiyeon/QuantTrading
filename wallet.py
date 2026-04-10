@@ -76,15 +76,15 @@ class My_Wallet(Wallet):
 	# ---------------------------------------------------------
 	# 1. 초기 Stop Loss 설정
 	# ---------------------------------------------------------
-	def send_stop_loss_order(self, coin: str, is_buy: bool, size: float, stop_price: float):
+	def send_stop_loss_order(self, coin, is_buy: bool, size: float, stop_price: float):
 		if not self.mode:
 			return {"status": "ok", "response": "paper_trading_mode"}
 
 		try:
 			order_type = {"trigger": {"triggerPx": stop_price, "isMarket": True, "tpsl": "sl"}}
 			order_result = self.exchange.order(
-				coin=coin, is_buy=is_buy, sz=size, limit_px=stop_price, 
-				order_type=order_type, reduce_only=True
+				coin, is_buy, size, stop_price, 
+				order_type, reduce_only=True
 			)
 			
 			# 💡 [중요] 주문 성공 시 리턴값에서 oid를 추출하여 저장해 둡니다.
@@ -121,15 +121,24 @@ class My_Wallet(Wallet):
 			
 			# 💡 modify_order(oid_or_cloid, coin, is_buy, sz, px, order_type, reduce_only) 사용
 			modify_result = self.exchange.modify_order(
-				oid=self.current_sl_oid,
-				coin=coin,
-				is_buy=is_buy,
-				sz=size,
-				limit_px=new_stop_price,
-				order_type=order_type,
+				self.current_sl_oid,
+				coin,
+				is_buy,
+				size,
+				new_stop_price,
+				order_type,
 				reduce_only=True
 			)
 			
+			if modify_result.get('status') == 'ok':
+				try:
+					statuses = modify_result['response']['data']['statuses']
+					if 'resting' in statuses[0]:
+						self.current_sl_oid = statuses[0]['resting']['oid']
+						print(f"✅ SL 설정 완료! (OID: {self.current_sl_oid}, 가격: {new_stop_price})")
+				except KeyError:
+					pass
+
 			print(f"🔄 SL 가격 업데이트 완료: {new_stop_price}")
 			return modify_result
 			

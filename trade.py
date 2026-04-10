@@ -181,6 +181,7 @@ async def run_trading_cycle(my_wallet: My_Wallet, config: dict):
     highest_high = state["highest_high"]
     leverage_value = state["leverage_value"]
     lowest_low = state["lowest_low"]
+    my_wallet.current_sl_oid = state["sl_oid"]
 
     try:
         info = Info(constants.MAINNET_API_URL, skip_ws=True)
@@ -269,6 +270,7 @@ async def run_trading_cycle(my_wallet: My_Wallet, config: dict):
                 await send_order_message(order_result, coin, "LONG", position_size, entry_price, leverage_value, trail_stop)
                 order_result = my_wallet.send_stop_loss_order(coin, False, position_size, trail_stop)
                 await send_order_message(order_result, coin, "LONG", position_size, entry_price, leverage_value, trail_stop)
+                sl_oid = my_wallet.current_sl_oid
 
             # 🔴 숏 진입
             elif (
@@ -291,6 +293,7 @@ async def run_trading_cycle(my_wallet: My_Wallet, config: dict):
                 await send_order_message(order_result, coin, "SHORT", position_size, entry_price, leverage_value, trail_stop)
                 order_result = my_wallet.send_stop_loss_order(coin, True, position_size, trail_stop)
                 await send_order_message(order_result, coin, "SHORT", position_size, entry_price, leverage_value, trail_stop)
+                sl_oid = my_wallet.current_sl_oid
 
             # else:
             #     print("Condition not matched, waiting for next 15m..")
@@ -304,6 +307,7 @@ async def run_trading_cycle(my_wallet: My_Wallet, config: dict):
                     if new_trail > trail_stop:
                         trail_stop = new_trail
                         order_result = my_wallet.modify_stop_loss_order(coin, False, position_size, trail_stop)
+                        sl_oid = my_wallet.current_sl_oid
                         await send_order_message(order_result, coin, position_side, position_size, entry_price, leverage, trail_stop)
 
             elif position_side == "SHORT":
@@ -313,6 +317,7 @@ async def run_trading_cycle(my_wallet: My_Wallet, config: dict):
                     if new_trail < trail_stop:
                         trail_stop = new_trail
                         order_result = my_wallet.modify_stop_loss_order(coin, True, position_size, trail_stop)
+                        sl_oid = my_wallet.current_sl_oid
                         await send_order_message(order_result, coin, position_side, position_size, entry_price, leverage, trail_stop)
 
     except Exception as e:
@@ -321,7 +326,7 @@ async def run_trading_cycle(my_wallet: My_Wallet, config: dict):
 
     finally:
         my_wallet.update_user_state()
-        if not my_wallet.asset_positions:
+        if coin not in my_wallet.positions:
             in_position = False
             position_side = None
             position_size = 0.0
@@ -329,6 +334,7 @@ async def run_trading_cycle(my_wallet: My_Wallet, config: dict):
             trail_stop = 0.0
             highest_high = 0.0
             lowest_low = 0.0
+            sl_oid = 0
 
         # 항상 최신 상태를 Firestore에 저장
         await save_state({
@@ -339,5 +345,6 @@ async def run_trading_cycle(my_wallet: My_Wallet, config: dict):
             "trail_stop": trail_stop,
             "highest_high": highest_high,
             "lowest_low": lowest_low,
+            "sl_oid": sl_oid,
         })
 

@@ -124,7 +124,7 @@ async def check_fills(my_wallet: My_Wallet, config: dict):
             size = float(fill["sz"])
             pnl = float(fill["closedPnl"])
             percentage_pnl = (
-                pnl / (my_wallet.asset - pnl) * 100 * my_wallet.leverage.get(fill['coin'], 10)
+                pnl / (my_wallet.asset - pnl) * 100 # * my_wallet.leverage.get(fill['coin'], 10)
                 if "Open" not in fill["dir"] else 0
             )
             fee = float(fill["fee"])

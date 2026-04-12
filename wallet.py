@@ -144,6 +144,9 @@ class My_Wallet(Wallet):
 			
 		except Exception as e:
 			print(f"❌ SL 업데이트 실패 (기존 주문 취소 후 재시도 권장): {e}")
+			cancel_result = self.cancel_stop_loss_order(coin)
+			print(f"Cancel result: {cancel_result}")
+			return self.send_stop_loss_order(coin, is_buy, size, new_stop_price)
 			return {"status": "error", "response": str(e)}
 
 	# ---------------------------------------------------------

@@ -181,7 +181,8 @@ async def run_trading_cycle(my_wallet: My_Wallet, config: dict):
     highest_high = state["highest_high"]
     leverage_value = state["leverage_value"]
     lowest_low = state["lowest_low"]
-    my_wallet.current_sl_oid = state["sl_oid"]
+    sl_oid = state["sl_oid"]
+    my_wallet.current_sl_oid = sl_oid
 
     try:
         info = Info(constants.MAINNET_API_URL, skip_ws=True)
@@ -261,7 +262,7 @@ async def run_trading_cycle(my_wallet: My_Wallet, config: dict):
                 position_side = "LONG"
                 entry_price = curr_price
                 highest_high = entry_price
-                trail_stop = round(entry_price - (curr_15m["atr_14"] * PARAMS.atr_sl_long), sz_decimals[coin])
+                trail_stop = round(entry_price - (curr_15m["atr_14"] * PARAMS.atr_sl_long), 5 - sz_decimals[coin])
                 position_size = round(
                     leverage_value * asset_percentage * float(my_wallet.asset) / curr_price, sz_decimals[coin]
                 )
@@ -284,7 +285,7 @@ async def run_trading_cycle(my_wallet: My_Wallet, config: dict):
                 position_side = "SHORT"
                 entry_price = curr_price
                 lowest_low = entry_price
-                trail_stop = round(entry_price + (curr_15m["atr_14"] * PARAMS.atr_sl_short), sz_decimals[coin])
+                trail_stop = round(entry_price + (curr_15m["atr_14"] * PARAMS.atr_sl_short), 5 - sz_decimals[coin])
                 position_size = round(
                     leverage_value * asset_percentage * float(my_wallet.asset) / curr_price, sz_decimals[coin]
                 )
@@ -303,7 +304,7 @@ async def run_trading_cycle(my_wallet: My_Wallet, config: dict):
             if position_side == "LONG":
                 if curr_price > highest_high:
                     highest_high = curr_price
-                    new_trail = highest_high - (curr_15m["atr_14"] * PARAMS.atr_trail_long)
+                    new_trail = round(highest_high - (curr_15m["atr_14"] * PARAMS.atr_trail_long), 5 - sz_decimals[coin])
                     if new_trail > trail_stop:
                         trail_stop = new_trail
                         order_result = my_wallet.modify_stop_loss_order(coin, False, position_size, trail_stop)
@@ -313,7 +314,7 @@ async def run_trading_cycle(my_wallet: My_Wallet, config: dict):
             elif position_side == "SHORT":
                 if curr_price < lowest_low:
                     lowest_low = curr_price
-                    new_trail = lowest_low + (curr_15m["atr_14"] * PARAMS.atr_trail_short)
+                    new_trail = round(lowest_low + (curr_15m["atr_14"] * PARAMS.atr_trail_short), 5 - sz_decimals[coin])
                     if new_trail < trail_stop:
                         trail_stop = new_trail
                         order_result = my_wallet.modify_stop_loss_order(coin, True, position_size, trail_stop)
